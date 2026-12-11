@@ -24,7 +24,7 @@ getgenv().PEExactConfig = getgenv().PEExactConfig or {
 local CFG = getgenv().PEExactConfig
 
 local st = getgenv().__PEExactState or {
-	loops = false,
+	loopToken = 0,
 	bestPotato = "Potato",
 	scythe = "None (1x1)",
 	radius = 8,
@@ -37,13 +37,15 @@ local st = getgenv().__PEExactState or {
 	},
 }
 getgenv().__PEExactState = st
+st.loopToken = (st.loopToken or 0) + 1
+local myToken = st.loopToken
 
 local function rem(name)
 	return ReplicatedStorage:FindFirstChild(name, true)
 end
 
 local function clickBtn(btn)
-	if not btn or not btn:IsA("GuiButton") or not btn.Visible then
+	if not btn or not btn:IsA("GuiButton") then
 		return false
 	end
 	local fired = false
@@ -151,6 +153,9 @@ local function readyCrop(crop)
 end
 
 local function doHarvest()
+	if not CFG.AutoHarvest then
+		return
+	end
 	local hEv = rem("HarvestCrop")
 	local fEv = rem("PotatoHarvestFlight")
 	local crops = workspace:FindFirstChild("Crops")
@@ -178,7 +183,7 @@ local function doHarvest()
 	end)
 	local seen, cnt = {}, 0
 	for _, entry in ipairs(list) do
-		if cnt >= maxB then
+		if not CFG.AutoHarvest or cnt >= maxB then
 			break
 		end
 		if not seen[entry.c] then
@@ -191,7 +196,7 @@ local function doHarvest()
 				end
 			end
 			for _, item in ipairs(cluster) do
-				if cnt >= maxB then
+				if not CFG.AutoHarvest or cnt >= maxB then
 					break
 				end
 				if not seen[item.c] then
@@ -332,7 +337,35 @@ local function doTillPlant()
 end
 
 local function doSell()
+	if not CFG.AutoSell then
+		return
+	end
 	local sold = false
+
+	local shop = pgui:FindFirstChild("ShopUI")
+	local sellBody = shop and shop:FindFirstChild("Sell", true) and shop:FindFirstChild("Sell", true):FindFirstChild("Body")
+	if sellBody then
+		local confirmAll = sellBody:FindFirstChild("SellAll", true)
+		local sellBtn = sellBody:FindFirstChild("SellButton", true)
+		if confirmAll and confirmAll:IsA("GuiButton") and clickBtn(confirmAll) then
+			sold = true
+		elseif sellBtn and sellBtn:IsA("GuiButton") and clickBtn(sellBtn) then
+			sold = true
+		end
+	end
+
+	local sellStand = workspace:FindFirstChild("Shops") and workspace.Shops:FindFirstChild("SellStand")
+	if sellStand and type(fireproximityprompt) == "function" then
+		for _, desc in ipairs(sellStand:GetDescendants()) do
+			if desc:IsA("ProximityPrompt") then
+				pcall(function()
+					fireproximityprompt(desc)
+				end)
+				sold = true
+			end
+		end
+	end
+
 	local sEv = rem("SellAll")
 	if sEv and sEv:IsA("RemoteEvent") then
 		pcall(function()
@@ -340,6 +373,7 @@ local function doSell()
 		end)
 		sold = true
 	end
+
 	local sFn = rem("SellItem")
 	if sFn and sFn:IsA("RemoteFunction") then
 		pcall(function()
@@ -347,139 +381,196 @@ local function doSell()
 		end)
 		sold = true
 	end
-	local shop = pgui:FindFirstChild("ShopUI")
-	local sb = shop and shop:FindFirstChild("SellHolderButton", true)
-	if sb and clickBtn(sb) then
-		sold = true
-	end
+
 	if sold then
 		st.stats.sold += 1
 	end
 end
 
 local function skipHatch()
-	if not CFG.AutoSkipHatch then
+	if not CFG.AutoSkipHatch or not CFG.AutoHatch then
 		return
 	end
 	local sc = pgui:FindFirstChild("EggHatchScene")
 	if sc then
 		local tap = sc:FindFirstChild("TapAnywhere", true)
-		if tap then
-			for _ = 1, 4 do
+		if tap and CFG.AutoHatch then
+			for _ = 1, 3 do
+				if not CFG.AutoHatch then
+					break
+				end
 				clickBtn(tap)
 			end
 		end
 		local aw = sc:FindFirstChild("Awesome", true)
-		if aw then
+		if aw and CFG.AutoHatch then
 			clickBtn(aw)
 		end
 	end
 end
 
-local function doHatch()
-	skipHatch()
-	local mult = tonumber(CFG.HatchAmount) or 1
-	local did = false
+local function getEggChoiceList()
+	local list = { "Farm", "Golden", "Royal" }
+	local seen = { FARM = true, GOLDEN = true, ROYAL = true }
 	local shop = pgui:FindFirstChild("ShopUI")
 	local cat = shop and shop:FindFirstChild("Catalog", true)
 	if cat then
 		for _, off in ipairs(cat:GetChildren()) do
-			if off.Name:match("^Offer_") then
-				local matchE = off.Name:upper():find((CFG.EggType or "ROYAL"):upper(), 1, true)
-				local hasE = false
-				for _, lbl in ipairs(off:GetDescendants()) do
-					if lbl:IsA("TextLabel") and lbl.Text:upper():find("EGG", 1, true) then
-						hasE = true
-						break
-					end
+			local txt = ""
+			for _, lbl in ipairs(off:GetDescendants()) do
+				if lbl:IsA("TextLabel") then
+					txt = txt .. " " .. lbl.Text
 				end
-				if matchE or hasE then
-					local b = off:FindFirstChild("Purchase", true)
-					if b and clickBtn(b) then
-						did = true
-						break
+			end
+			local eggName = txt:match("([%a%s]-Egg)")
+			if eggName then
+				local short = eggName:gsub("%s*Egg$", ""):match("^%s*(.-)%s*$")
+				if short and #short > 0 then
+					local key = short:upper()
+					if not seen[key] then
+						seen[key] = true
+						table.insert(list, short)
 					end
 				end
 			end
 		end
 	end
-	local pf, sf = rem("PurchaseItem"), rem("ShopRequest")
-	local eid = (CFG.EggType or "Royal") .. "Egg"
-	if pf and pf:IsA("RemoteFunction") then
-		pcall(function()
-			pf:InvokeServer(eid, mult)
-		end)
-		pcall(function()
-			pf:InvokeServer("Eggs", eid, mult)
-		end)
-		did = true
-	end
-	if sf and sf:IsA("RemoteFunction") then
-		pcall(function()
-			sf:InvokeServer("Purchase", eid, mult)
-		end)
-		did = true
+	return list
+end
+
+local function doHatch()
+	if not CFG.AutoHatch then
+		return
 	end
 	skipHatch()
-	if did then
+	if not CFG.AutoHatch then
+		return
+	end
+
+	local mult = tonumber(CFG.HatchAmount) or 1
+	local targetEgg = tostring(CFG.EggType or "Royal")
+	local targetUpper = targetEgg:upper()
+	local did = false
+
+	local shop = pgui:FindFirstChild("ShopUI")
+	local cat = shop and shop:FindFirstChild("Catalog", true)
+	if cat then
+		for _, off in ipairs(cat:GetChildren()) do
+			if not CFG.AutoHatch then
+				break
+			end
+			local cardText = ""
+			for _, lbl in ipairs(off:GetDescendants()) do
+				if lbl:IsA("TextLabel") then
+					cardText = cardText .. " " .. lbl.Text
+				end
+			end
+			if cardText:upper():find(targetUpper, 1, true) then
+				local multBtn = nil
+				for _, btn in ipairs(off:GetDescendants()) do
+					if btn:IsA("GuiButton") then
+						local bTxt = (btn.Text or ""):upper():gsub("%s+", "")
+						if bTxt == tostring(mult) .. "X" then
+							multBtn = btn
+						end
+					end
+				end
+				if multBtn then
+					clickBtn(multBtn)
+				end
+				for _, btn in ipairs(off:GetDescendants()) do
+					if btn:IsA("GuiButton") and btn ~= multBtn then
+						local bTxt = (btn.Text or ""):upper()
+						if not bTxt:find("PETS", 1, true) and not bTxt:find("CHANCES", 1, true) then
+							if clickBtn(btn) then
+								did = true
+							end
+						end
+					end
+				end
+				if did then
+					break
+				end
+			end
+		end
+	end
+
+	if CFG.AutoHatch then
+		local pf, sf = rem("PurchaseItem"), rem("ShopRequest")
+		local eid = targetEgg .. "Egg"
+		if pf and pf:IsA("RemoteFunction") then
+			pcall(function()
+				pf:InvokeServer(eid, mult)
+			end)
+			pcall(function()
+				pf:InvokeServer("Eggs", eid, mult)
+			end)
+			did = true
+		end
+		if sf and sf:IsA("RemoteFunction") then
+			pcall(function()
+				sf:InvokeServer("Purchase", eid, mult)
+			end)
+			did = true
+		end
+	end
+
+	if CFG.AutoHatch then
+		skipHatch()
+	end
+
+	if did and CFG.AutoHatch then
 		st.stats.hatched += 1
 	end
 end
 
-if not st.loops then
-	st.loops = true
-	task.spawn(function()
-		while true do
-			scanScythe()
-			if CFG.AutoHarvest then
-				doHarvest()
-			end
-			if CFG.AutoTillPlant or CFG.AutoReplaceBestPotato then
-				doTillPlant()
-			end
-			task.wait(0.2)
+task.spawn(function()
+	while st.loopToken == myToken do
+		scanScythe()
+		if CFG.AutoHarvest then
+			doHarvest()
 		end
-	end)
-	task.spawn(function()
-		while true do
-			if CFG.AutoSell then
-				doSell()
-			end
-			task.wait(0.85)
+		if CFG.AutoTillPlant or CFG.AutoReplaceBestPotato then
+			doTillPlant()
 		end
-	end)
-	task.spawn(function()
-		while true do
-			if CFG.AutoHatch then
-				doHatch()
-				task.wait(math.clamp(tonumber(CFG.HatchDelay) or 0.12, 0.06, 1.5))
-			else
-				if CFG.AutoSkipHatch then
-					skipHatch()
-				end
-				task.wait(0.2)
-			end
-		end
-	end)
-	task.spawn(function()
-		while true do
-			task.wait(180)
-			if CFG.AntiAfk then
-				pcall(function()
-					VirtualUser:CaptureController()
-					VirtualUser:ClickButton2(Vector2.new())
-				end)
-			end
-		end
-	end)
-end
+		task.wait(0.2)
+	end
+end)
 
-plr.Idled:Connect(function()
-	if CFG.AntiAfk then
-		pcall(function()
-			VirtualUser:CaptureController()
-			VirtualUser:ClickButton2(Vector2.new())
-		end)
+task.spawn(function()
+	while st.loopToken == myToken do
+		if CFG.AutoSell then
+			doSell()
+		end
+		task.wait(0.85)
+	end
+end)
+
+task.spawn(function()
+	while st.loopToken == myToken do
+		if CFG.AutoHatch then
+			doHatch()
+			local delayStep = math.clamp(tonumber(CFG.HatchDelay) or 0.12, 0.08, 1.5)
+			local elapsed = 0
+			while elapsed < delayStep and CFG.AutoHatch and st.loopToken == myToken do
+				local dt = task.wait(0.05)
+				elapsed += dt
+			end
+		else
+			task.wait(0.15)
+		end
+	end
+end)
+
+task.spawn(function()
+	while st.loopToken == myToken do
+		task.wait(180)
+		if CFG.AntiAfk and st.loopToken == myToken then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end)
+		end
 	end
 end)
 
@@ -512,8 +603,8 @@ pill.Parent = gui
 Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 18)
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(382, 385)
-main.Position = UDim2.new(0.5, -191, 0.5, -192)
+main.Size = UDim2.fromOffset(386, 425)
+main.Position = UDim2.new(0.5, -193, 0.5, -212)
 main.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
 main.BorderSizePixel = 0
 main.Active = true
@@ -629,6 +720,31 @@ end, function(v)
 	CFG.AutoSkipHatch = v
 end)
 
+local eggBtn = Instance.new("TextButton")
+eggBtn.Size = UDim2.new(1, -4, 0, 31)
+eggBtn.BackgroundColor3 = Color3.fromRGB(98, 56, 138)
+eggBtn.Font = Enum.Font.GothamBold
+eggBtn.TextSize = 11
+eggBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+eggBtn.Parent = body
+Instance.new("UICorner", eggBtn).CornerRadius = UDim.new(0, 8)
+local function syncEgg()
+	eggBtn.Text = string.format("EGG TYPE: %s Egg", tostring(CFG.EggType or "Royal"))
+end
+syncEgg()
+eggBtn.MouseButton1Click:Connect(function()
+	local choices = getEggChoiceList()
+	local curIdx = 1
+	for i, name in ipairs(choices) do
+		if name:upper() == tostring(CFG.EggType or "Royal"):upper() then
+			curIdx = i
+			break
+		end
+	end
+	CFG.EggType = choices[(curIdx % #choices) + 1]
+	syncEgg()
+end)
+
 local mMult = Instance.new("TextButton")
 mMult.Size = UDim2.new(1, -4, 0, 31)
 mMult.BackgroundColor3 = Color3.fromRGB(52, 74, 132)
@@ -664,12 +780,13 @@ sLbl.Parent = body
 Instance.new("UICorner", sLbl).CornerRadius = UDim.new(0, 8)
 
 task.spawn(function()
-	while true do
+	while st.loopToken == myToken do
 		sLbl.Text = string.format(
-			"Scythe: %s (R:%d | x%.1f)\nHarvested: %d | Planted: %d | Potato: %s\nSold: %d | Egg Ticks: %d",
+			"Scythe: %s (R:%d | x%.1f) | Egg: %s\nHarvested: %d | Planted: %d | Potato: %s\nSold: %d | Egg Ticks: %d",
 			tostring(st.scythe),
 			tonumber(st.radius) or 8,
 			tonumber(st.mult) or 1,
+			tostring(CFG.EggType or "Royal"),
 			st.stats.harvested,
 			st.stats.planted,
 			tostring(st.bestPotato),
@@ -680,4 +797,4 @@ task.spawn(function()
 	end
 end)
 
-print("[POTATO EMPIRE] Fixed hub loaded.")
+print("[POTATO EMPIRE] Sell, egg picker & loop-stop hub loaded.")
